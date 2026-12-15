@@ -44,7 +44,7 @@ func checkErr(resp *resty.Response) error {
 }
 
 func (c *Client) HealthCheck() error {
-	resp, err := c.r.R().Get("/health")
+	resp, err := c.r.R().Get("/healthz")
 	if err != nil {
 		return fmt.Errorf("connection failed: %w", err)
 	}
