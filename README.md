@@ -165,7 +165,7 @@ nxs migrate from <nexus-url> [--user U] [--repos]         Migrate from Nexus
                 [--users] [--blobs]
 nxs audit [--limit N] [--offset N] [--domain D]          Read the audit log
            [--action A] [--username U] [--from DATE] [--to DATE]
-nxs health [--watch]                                     Show server status
+nxs health [--watch]                                     Show server status; exits 1 if not healthy
 ```
 
 > `nxs cleanup preview` answers what a policy would remove without removing

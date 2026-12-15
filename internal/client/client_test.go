@@ -3,6 +3,7 @@ package client_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/nexspence/nxs/internal/client"
@@ -114,19 +115,83 @@ func TestClient_UserList(t *testing.T) {
 	}
 }
 
-func TestClient_SystemInfo(t *testing.T) {
+// healthServer answers the way a server does: the two routes the health check
+// reads, and the web UI's page with a 200 for any path it does not know.
+func healthServer(t *testing.T, readyCode int, readyBody, version string) *client.Client {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"status":"UP","version":"1.8.0","appName":"Nexspence"}`))
+		switch {
+		case r.URL.Path == "/readyz" && readyBody != "":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(readyCode)
+			w.Write([]byte(readyBody))
+		case r.URL.Path == "/api/v1/version" && version != "":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(version))
+		default:
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte("<!DOCTYPE html><html></html>"))
+		}
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return client.New(srv.URL, "token")
+}
 
-	c := client.New(srv.URL, "token")
+func TestClient_SystemInfo(t *testing.T) {
+	c := healthServer(t, http.StatusOK, `{"status":"ok","checks":{"db":"ok"}}`,
+		`{"version":"v2.13.9","product":"Nexspence"}`)
 	info, err := c.SystemInfo()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Status != "UP" {
-		t.Errorf("expected UP, got %q", info.Status)
+	if !info.Healthy() || info.Checks["db"] != "ok" || info.Version != "v2.13.9" || info.AppName != "Nexspence" {
+		t.Errorf("unexpected info: %+v", info)
+	}
+}
+
+func TestClient_SystemInfo_DegradedNamesTheFailedCheck(t *testing.T) {
+	c := healthServer(t, http.StatusServiceUnavailable, `{"status":"degraded","checks":{"db":"error"}}`,
+		`{"version":"v2.13.9","product":"Nexspence"}`)
+	info, err := c.SystemInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Healthy() || info.Status != "degraded" || info.Checks["db"] != "error" {
+		t.Errorf("unexpected info: %+v", info)
+	}
+}
+
+func TestClient_SystemInfo_ServerWithoutVersionEndpoint(t *testing.T) {
+	c := healthServer(t, http.StatusOK, `{"status":"ok"}`, "")
+	info, err := c.SystemInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Healthy() || info.Version != "" {
+		t.Errorf("unexpected info: %+v", info)
+	}
+}
+
+func TestClient_SystemInfo_NotAHealthAnswer(t *testing.T) {
+	// A page with a 200 is not a healthy server.
+	if _, err := healthServer(t, 0, "", "").SystemInfo(); err == nil {
+		t.Error("expected an error for an HTML page")
+	}
+	// Neither is a 503 that comes from a proxy in front of the server.
+	_, err := healthServer(t, http.StatusServiceUnavailable, "no backend", "").SystemInfo()
+	if err == nil || !strings.Contains(err.Error(), "503") {
+		t.Errorf("expected the 503 to be reported, got %v", err)
+	}
+}
+
+func TestClient_HealthCheckPath(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.URL.Path }))
+	defer srv.Close()
+	if err := client.New(srv.URL, "token").HealthCheck(); err != nil {
+		t.Fatal(err)
+	}
+	if got != "/healthz" {
+		t.Errorf("path %q, want /healthz", got)
 	}
 }
